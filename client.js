@@ -293,7 +293,7 @@ window.__ModuleLoader__.load({
 .gh-dirty-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--dsw-alias-state-warn-primary); flex: none; }
 .gh-chevron { opacity: 0.55; display: inline-flex; }
 .gh-popover {
-  position: absolute; left: 0; bottom: calc(100% + 8px); z-index: 80;
+  position: absolute; left: 0; bottom: calc(100% + 8px); z-index: 1300;
   width: 348px; max-width: calc(100vw - 32px); max-height: min(68vh, 560px);
   overflow: auto; box-sizing: border-box;
   display: flex; flex-direction: column; gap: 8px; padding: 12px;
@@ -417,8 +417,14 @@ window.__ModuleLoader__.load({
         const locale = useLocale();
         const t = (key, values) => translate(locale, key, values);
         const sessionId = props && typeof props.sessionId === 'string' ? props.sessionId : '';
+        /* DSH 0.3 provides the document-portal hook; the docked composer clips
+           inline overlays, so the panel portals to the document body. */
+        const useDocumentPortal = props && typeof props.useDocumentPortal === 'function' ? props.useDocumentPortal : null;
+        const DocumentPortal = useDocumentPortal !== null ? useDocumentPortal() : null;
 
         const rootRef = React.useRef(null);
+        const popoverRef = React.useRef(null);
+        const [popoverPos, setPopoverPos] = React.useState(null);
         const [open, setOpen] = React.useState(false);
         const [view, setView] = React.useState('main');
         const [status, setStatus] = React.useState(null);
@@ -515,12 +521,43 @@ window.__ModuleLoader__.load({
           setNotice(null);
         }, []);
 
+        /* Position the panel above the trigger while it is open. */
+        React.useEffect(() => {
+          if (!open) {
+            setPopoverPos(null);
+            return undefined;
+          }
+          const update = () => {
+            const element = rootRef.current;
+            if (!element || typeof window === 'undefined') return;
+            const rect = element.getBoundingClientRect();
+            const viewportWidth = window.innerWidth;
+            const viewportHeight = window.innerHeight;
+            const width = Math.min(348, Math.max(240, viewportWidth - 16));
+            const left = Math.max(8, Math.min(rect.left, viewportWidth - width - 8));
+            const bottom = Math.max(8, viewportHeight - rect.top + 8);
+            setPopoverPos({ left, bottom, width });
+          };
+          update();
+          window.addEventListener('resize', update);
+          window.addEventListener('scroll', update, true);
+          return () => {
+            window.removeEventListener('resize', update);
+            window.removeEventListener('scroll', update, true);
+          };
+        }, [open]);
+
         /* Dismiss on outside click / Escape while open. */
         React.useEffect(() => {
           if (!open) return undefined;
           const onPointerDown = (event) => {
+            const target = event.target;
+            if (!(target instanceof Node)) return;
             const root = rootRef.current;
-            if (root && event.target instanceof Node && !root.contains(event.target)) close();
+            if (root && root.contains(target)) return;
+            const panel = popoverRef.current;
+            if (panel && panel.contains(target)) return;
+            close();
           };
           const onKeyDown = (event) => {
             if (event.key === 'Escape') {
@@ -977,7 +1014,13 @@ window.__ModuleLoader__.load({
         );
 
         const popover = () => h('div', {
-          className: 'gh-popover', role: 'dialog', 'aria-label': t('title'),
+          ref: popoverRef,
+          className: 'gh-popover',
+          role: 'dialog',
+          'aria-label': t('title'),
+          style: DocumentPortal !== null && popoverPos !== null
+            ? { position: 'fixed', left: `${popoverPos.left}px`, bottom: `${popoverPos.bottom}px`, width: `${popoverPos.width}px`, zIndex: 1300 }
+            : undefined,
         },
         head(),
         ...banner(),
@@ -989,6 +1032,8 @@ window.__ModuleLoader__.load({
                 : view === 'tags' ? tagsView()
                   : mainView(),
         );
+
+        const popoverContent = open ? popover() : null;
 
         return h('div', { className: 'gh-wrap', ref: rootRef },
           h('style', { key: 'style' }, CSS),
@@ -1008,7 +1053,11 @@ window.__ModuleLoader__.load({
             : null,
           h('span', { className: 'gh-chevron' }, icons.chevron()),
           ),
-          open ? popover() : null,
+          DocumentPortal !== null
+            ? (popoverContent !== null && popoverPos !== null
+              ? h(DocumentPortal, { key: 'popover' }, popoverContent)
+              : null)
+            : popoverContent,
         );
       };
     }

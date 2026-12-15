@@ -5,11 +5,11 @@
  * runs Git operations in the working directory of the Session the request names.
  * The Web client half renders the branch chip in the composer and calls it.
  *
- * Admission is delegated to the Host connection service (`requestRejection`), so
- * the route obeys the same Host/Origin fence and browser login as the Harness's
- * own `/api` channel. Git itself runs through the local `git` executable with
- * terminal prompts disabled, so a missing credential fails fast instead of
- * hanging the UI.
+ * Admission is delegated to the Web carrier: the route registers with
+ * `auth: 'required'`, so DSH's own Host/Origin fence and browser login admit
+ * (or refuse) every request before this handler runs. Git itself runs through
+ * the local `git` executable with terminal prompts disabled, so a missing
+ * credential fails fast instead of hanging the UI.
  */
 import { execFile } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
@@ -21,7 +21,7 @@ const BODY_LIMIT = 64 * 1024;
 const GIT_TIMEOUT_MS = 60_000;
 const GIT_MAX_BUFFER = 8 * 1024 * 1024;
 
-export const inject = ['webServer', 'sessions', 'workingDirectory', 'connection'];
+export const inject = ['webServer', 'sessions', 'workingDirectory'];
 
 /** An expected, user-facing failure (as opposed to a programming error). */
 class GitHelperError extends Error {
@@ -36,6 +36,7 @@ export function apply(ctx) {
     () => ctx.webServer.register({
       kind: 'exact',
       path: ROUTE_PATH,
+      auth: 'required',
       handler: (request, response) => handleRequest(ctx, request, response),
     }),
     'dsh-git-helper: git api route',
@@ -72,33 +73,15 @@ async function readJsonBody(request) {
 }
 
 /**
- * The page must be admitted by the Host connection fence before any Git command
- * runs. Route registration alone would bypass the login/token check that `api`
- * requests go through, so ask the one gate the Harness already trusts — and fail
- * closed if that gate is unavailable, never open.
+ * The Web carrier authenticates the request before a route handler runs, so
+ * `handleRequest` only sees admitted requests. Nothing here re-implements the
+ * login/Origin check (the old `connection.requestRejection()` is gone in
+ * DSH 0.3).
  */
-function rejectionFor(ctx, request) {
-  const connection = ctx.connection;
-  if (connection === undefined || typeof connection.requestRejection !== 'function') return 403;
-  try {
-    return connection.requestRejection({ headers: request.headers });
-  } catch {
-    return 403;
-  }
-}
-
 async function handleRequest(ctx, request, response) {
   try {
     if (request.method !== 'POST') {
       sendJson(response, 405, { ok: false, error: '只支持 POST 请求' });
-      return;
-    }
-    const rejected = rejectionFor(ctx, request);
-    if (rejected !== undefined) {
-      sendJson(response, rejected, {
-        ok: false,
-        error: rejected === 401 ? '需要先登录 DSH 页面' : '请求来源不受信任',
-      });
       return;
     }
     const body = await readJsonBody(request);

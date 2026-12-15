@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { __internals } from '../index.js';
+import { apply, __internals } from '../index.js';
 
 const {
   readStatus,
@@ -327,6 +327,80 @@ await check('createTag reports push failure without a remote', async () => {
   assert.equal(result.pushed, false);
   assert.match(result.pushError, /远程仓库/);
   assert.ok(result.tags.some((tag) => tag.name === 'v0.0.1'));
+});
+
+await check('apply registers an authenticated web route without the legacy connection gate', () => {
+  let route;
+  const ctx = {
+    effect(fn) {
+      return fn();
+    },
+    webServer: {
+      register(next) {
+        route = next;
+        return () => {};
+      },
+    },
+  };
+  apply(ctx);
+  assert.ok(route, 'route registered');
+  assert.equal(route.kind, 'exact');
+  assert.equal(route.path, '/dsh-git-helper/api');
+  assert.equal(route.auth, 'required');
+  assert.equal(typeof route.handler, 'function');
+});
+
+await check('route handler dispatches status without a legacy connection service', async () => {
+  let route;
+  const session = { id: 'session-test', header: { cwd: project } };
+  const ctx = {
+    effect(fn) {
+      return fn();
+    },
+    webServer: {
+      register(next) {
+        route = next;
+        return () => {};
+      },
+    },
+    sessions: {
+      get(id) {
+        return id === session.id ? session : undefined;
+      },
+    },
+    workingDirectory: {
+      get() {
+        return project;
+      },
+    },
+    get() {
+      return undefined;
+    },
+  };
+  apply(ctx);
+  const request = {
+    method: 'POST',
+    headers: {},
+    async *[Symbol.asyncIterator]() {
+      yield Buffer.from(JSON.stringify({ action: 'status', sessionId: session.id }));
+    },
+  };
+  const response = {
+    status: 0,
+    body: '',
+    writeHead(status) {
+      this.status = status;
+    },
+    end(body) {
+      this.body = body;
+    },
+  };
+  await route.handler(request, response);
+  const payload = JSON.parse(response.body);
+  assert.equal(response.status, 200);
+  assert.equal(payload.ok, true);
+  assert.equal(payload.data.repo, true);
+  assert.equal(payload.data.branch, 'main');
 });
 
 rmSync(root, { recursive: true, force: true });
